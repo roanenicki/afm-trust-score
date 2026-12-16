@@ -11,7 +11,8 @@ training data and every point lost has a stated reason.
 
 ## Run it
 **Colab:** open the badge above, store your Claude key as a secret named `ANTHROPIC_API_KEY` (key icon, notebook
-access on), then choose *Runtime > Run all*. The notebook downloads the 40 scans itself. The key is optional.
+access on), then choose *Runtime > Run all*. The notebook downloads the 40 scans itself. The key is optional;
+with it, a full run makes a few hundred Claude calls.
 
 **On a computer:**
 ```
@@ -44,6 +45,7 @@ Pure noise scores below 5. Running the notebook adds the results on the real sca
 | `afm_trust.py` | reading, score, pictures |
 | `simulate.py`, `experiments.py` | scans with a known truth, and the checks |
 | `claude_judge.py` | Claude names the defect; it never changes the score |
+| `agent.py` | Claude tunes a virtual microscope, against Bayesian optimisation and random search |
 | `report.py` | fills the two-page write-up with the numbers of the run |
 | `app.py` | Streamlit app |
 

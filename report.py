@@ -1,21 +1,32 @@
 """Fill the two-page write-up with the numbers this run produced."""
 
 
-def write(path, table, rho, ladder_rho, tunes, real, blind=None, agree=None, cost=0.0, model=""):
+def write(path, table, rho, ladder_rho, tunes, real, blind=None, opinions=None, duel=None, cost=0.0):
     best, worst = table.iloc[0], table.iloc[-1]
     inflated = ((table.raw_rms / table.signal_rms.clip(lower=1e-12)) > 1.1).sum()
     drop = real.pivot_table(index=["name", "defect"], columns="level", values="score")
     falls = (drop[4] < drop[0]).mean()
     rival = rho.drop(index="trust score")
     t, r = rho.loc["trust score"], rival.max()
-    if blind is None:
-        claude = "The Claude step was not run."
-    else:
-        hit = (blind.truth == blind.claude).mean()
-        claude = (f"Claude ({model}) sees only the pictures and one measured number, never the score. On {len(blind)} simulated scans "
-                  f"with one known defect each, it named the right one {hit:.0%} of the time (guessing gives 17%). "
-                  f"On the real scans, its 'usable for roughness' verdict matched 'score of at least 50' in {agree:.0%} of cases. "
-                  f"API cost of this run: ${cost:.2f}.")
+    claude = []
+    if blind is not None:
+        rate = {c: (blind[c] == blind.truth).mean() for c in blind.columns[1:]}
+        claude.append(f"Claude sees only the pictures and one measured number, never the score. On {len(blind)} simulated scans with one "
+                      "known defect each, the right one was named by " + ", ".join(f"{k} in {v:.0%}" for k, v in rate.items())
+                      + " of cases (guessing: 17%).")
+    if opinions is not None and (opinions.valid_reads == 3).any():
+        o = opinions[opinions.valid_reads == 3]
+        same = ((o.usable_votes >= 2) == (o.score >= 50)).mean()
+        claude.append(f"On {len(o)} real scans read three times each, Claude gave the same defect all three times in "
+                      f"{o.same_answer_3_times.mean():.0%}. Its majority verdict on whether the roughness can be trusted matched "
+                      f"'score of at least 50' in {same:.0%}.")
+    if duel is not None:
+        m = duel.mean()
+        claude.append(f"**At the controls of a virtual microscope** ({len(duel)} samples, 8 scans each), Claude chose speed and gain from the "
+                      f"image and the score. Mean fidelity to the true surface: Claude {m['Claude']:.3f}, Bayesian optimisation "
+                      f"{m['Bayesian optimisation']:.3f}, random search {m['random search']:.3f}, best possible {m['best possible']:.3f}. "
+                      "This is a toy instrument, not a real AFM.")
+    claude = "\n\n".join(claude + [f"API cost of this run: ${cost:.2f}."]) if claude else "The Claude step was not run."
     text = f"""# AFM Trust Score: is it surface, or is it noise?
 
 Challenge 1.12, Data quality (Nanosurf)
@@ -37,7 +48,7 @@ After removing the lag between passes, we compute six parts and multiply them in
 | Scars | 5% | streaks along single lines |
 
 The product means one serious defect cannot be hidden by good marks elsewhere. The same calculation separates
-measured roughness into a surface part and a noise part. Nothing is trained on the real scans. {claude.split('.')[0] + '.' if blind is None else 'Claude adds a diagnosis in words but never changes the score.'}
+measured roughness into a surface part and a noise part. Nothing is trained on the real scans. Claude adds a diagnosis in words but never changes the score.
 
 ## Results on the Nanosurf scans ({len(table)} images)
 - Highest: **{best['name']}**, {best.score:.0f}/100. Lowest: **{worst['name']}**, {worst.score:.0f}/100. Median: {table.score.median():.0f}.
@@ -53,7 +64,7 @@ measured roughness into a surface part and a noise part. Nothing is trained on t
 - **As a reward:** tuning speed and gain of a toy microscope with 15 scans gave a mean fidelity of {tunes.fidelity_chosen.mean():.2f}.
   The best possible is {tunes.fidelity_best_possible.mean():.2f}; an average setting gives {tunes.fidelity_random_setting.mean():.2f}.
 
-## Claude as a second reader
+## Claude as second reader and operator
 {claude}
 
 ## Limits

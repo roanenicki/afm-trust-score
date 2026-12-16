@@ -79,8 +79,23 @@ def test_judge_caches_and_does_not_leak_the_score(tmp_path):
     j = Judge(client=c, cache=tmp_path / "c.json")
     rs = [r for _, r in blind_set(1)][:2]
     assert [d["main_problem"] for d in j.look_many(rs)] == ["noise"] * 2
-    assert j.cost == pytest.approx(0.014)
+    assert j.cost == pytest.approx(0.028)
     Judge(client=c, cache=tmp_path / "c.json").look_many(rs)
     assert len(c.calls) == 2
     text = c.calls[0]["messages"][0]["content"][1]["text"]
     assert "score" not in text.lower()
+
+
+def test_agent_runs_within_limits():
+    from agent import GAIN, SPEED, NextScan, compare
+
+    class Operator(FakeClient):
+        def parse(self, **kw):
+            m = super().parse(**kw)
+            m.parsed_output = NextScan(diagnosis="d", reason="r", speed=999, gain=-1)
+            return m
+    j = Judge(client=Operator(), cache="/dev/null/none")
+    j.save = lambda: None
+    duel, log, errors = compare(j, seeds=[0], budget=6)
+    assert not errors and len(duel) == 1 and len(log) == 6
+    assert log.speed.iloc[-1] == SPEED[1] and log.gain.iloc[-1] == GAIN[0]
