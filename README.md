@@ -80,4 +80,4 @@ tip_check(last, first)          # widening of the grains since the first scan
 
 ## Credits
 Data: Nanosurf (Héctor Corte-León, Hans Gunstheimer). File reading: [NSFopen](https://pypi.org/project/NSFopen/), MIT.
-Code written during the hackathon, mostly by Claude (Anthropic) under the direction of Bleriot Hyonta Kengap. MIT licence.
+Code written during the hackathon, mostly by Claude (Anthropic) under the direction of Bleriot Hyonta. MIT licence.
