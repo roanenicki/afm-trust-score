@@ -17,6 +17,21 @@ The score is built on that fact, so it is not trained on real scans, and every p
 **How to use them:** compare scans of the same sample, at the same size and pixel size. A smoother sample gives a lower
 score on the same instrument, so scores of different samples are not comparable.
 
+## Results in short
+![One real scan, damaged in known ways](results/examples.png)
+
+- **40 Nanosurf scans:** scores from 84.5 to 91.4. Trace and retrace correlate at 0.83 to 0.94; noise is 51 to 74 pm.
+- **No tip wear:** grain width changes by less than 5% along each series. A simulated 20 nm tip raises it by 22% and is
+  flagged on five scans out of five, while the score does not move.
+- **A lead for Nanosurf:** in two of the four sessions, grains are stretched along the scan lines, the passes are further apart
+  and the repeatable roughness is about 22% lower. This is the signature of a slow feedback, and it follows the detector
+  calibration stored in the files. Four sessions only: a lead, not a proof.
+- **Against the best simple rival** (300 simulated scans): 0.78 against 0.69 on raw images, no significant difference once
+  line jumps are removed.
+- **Claude** names the defect in 87% of 140 simulated scans without training; a decision tree trained on 560 scans reaches 98%.
+
+![Four sessions compared with the detector calibration](results/sessions.png)
+
 ## See the results
 They are in [`results`](results): figures, tables, Claude's answers and [`RESULTS.md`](results/RESULTS.md).
 You do not need to run anything.
@@ -51,6 +66,7 @@ tip_check(last, first)          # widening of the grains since the first scan
 | `claude_judge.py` | Claude names the defect; it never changes the score |
 | `agent.py` | Claude tunes a virtual microscope, against classical methods and a random control |
 | `report.py` | writes the numbers of the run |
+| `sessions.py` | compares the four sessions with the settings stored in the files |
 | `app.py` | Streamlit app |
 
 ## Limits
