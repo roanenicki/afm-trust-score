@@ -23,7 +23,7 @@ You do not need to run anything.
 
 ## Run it again
 **Colab:** open the badge, store your Claude key as a secret named `ANTHROPIC_API_KEY` (key icon, notebook access on), then
-*Runtime > Run all*. The notebook uses the fixed version `v1.1` of this code and downloads the 40 scans (720 MB). The key is optional.
+*Runtime > Run all*. The notebook uses one exact commit of this code (`74eb791`) and downloads the 40 scans (720 MB). The key is optional.
 
 **On a computer:**
 ```
