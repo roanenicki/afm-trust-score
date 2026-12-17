@@ -17,6 +17,8 @@ The score is built on that fact, so it is not trained on real scans, and every p
 **How to use them:** compare scans of the same sample, at the same size and pixel size. A smoother sample gives a lower
 score on the same instrument, so scores of different samples are not comparable.
 
+**Two-page summary:** [AFM_Trust_Score_writeup.pdf](AFM_Trust_Score_writeup.pdf)
+
 ## Results in short
 ![One real scan, damaged in known ways](results/examples.png)
 
