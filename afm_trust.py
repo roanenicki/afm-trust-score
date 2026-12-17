@@ -1,10 +1,11 @@
 """AFM Trust Score: a 0-100 image-quality score built on trace/retrace agreement.
 
-The tip crosses every line twice. Real surface detail appears in both passes;
-random noise does not. Neighbouring lines give a second, independent witness.
+The tip passes over every point twice, at different times. The relief repeats;
+noise that varies in time does not. Neighbouring lines give a second, independent witness.
 The weights were set by hand on one simulated set and then frozen; nothing is
 trained on the real scans.
 """
+import re
 from pathlib import Path
 
 import numpy as np
@@ -15,8 +16,8 @@ WEIGHTS = {"agreement": 0.30, "continuity": 0.20, "resolution": 0.20, "lines": 0
 
 
 # ---------------------------------------------------------------- reading
-def load_nhf(path):
-    """Return dict(name, forward, backward, size_m, channel, unit). Heights in nm if the file says metres."""
+def load_nhf(path, channel=None):
+    """Read the trace and retrace height image. Heights in nm if the file says metres; pixel size in nm."""
     from NSFopen.read.nhf import NHFFile
 
     with NHFFile(path) as f:
@@ -28,16 +29,32 @@ def load_nhf(path):
             ny, nx = m.shape
             common = [c for c in fwd.channels if c in bwd.channels and len(fwd.channels[c]) == ny * nx]
             seen += common
-            pick = next((c for c in HEIGHT_NAMES if c in common), None)
-            pick = pick or next((c for c in common if fwd.channels[c].unit == "m"), None)
+            if channel:
+                pick = channel if channel in common else None
+            else:
+                pick = next((c for c in HEIGHT_NAMES if c in common), None)
+                pick = pick or next((c for c in common if fwd.channels[c].unit == "m"), None)
             if pick is None:
                 continue
             ch = fwd.channels[pick]
             scale, unit = (1e9, "nm") if ch.unit == "m" else (1.0, ch.unit)
-            return {"name": Path(path).stem, "channel": pick, "unit": unit, "size_m": m.size,
+            sx, sy = m.size                                             # (x, y) in metres
+            return {"name": Path(path).stem, "channel": pick, "channels": common, "unit": unit,
+                    "size_nm": (sx * 1e9, sy * 1e9), "pixel_nm": sx * 1e9 / nx, "pixel_y_nm": sy * 1e9 / ny,
+                    "shape": (ny, nx), "settings": _settings(m.attrs) | _settings(fwd.attrs),
                     "forward": ch.read().reshape(ny, nx) * scale,
                     "backward": bwd.channels[pick].read().reshape(ny, nx) * scale}
     raise ValueError(f"{Path(path).name}: no height image with forward and backward passes. Channels seen: {seen}")
+
+
+def _settings(attrs):
+    """Acquisition settings stored in the file (speed, gains, set point, time, probe), as plain values."""
+    wanted = re.compile(r"time|date|rate|speed|gain|set.?point|amplitude|mode|probe|cantilever|tip", re.I)
+    out = {}
+    for k, v in attrs.items():
+        if wanted.search(k) and not isinstance(v, (bytes, dict)) and np.ndim(v) == 0 and len(str(v)) < 60:
+            out[k] = v.item() if hasattr(v, "item") else v
+    return out
 
 
 # ---------------------------------------------------------------- preparation
@@ -46,6 +63,13 @@ def level(z):
     x = np.linspace(-1, 1, z.shape[1])
     z = z - z.mean(axis=1, keepdims=True)
     return z - ((z @ x) / (x @ x))[:, None] * x
+
+
+def plane_level(z):
+    """Remove one plane, as an operator would: jumps between lines stay visible."""
+    y, x = np.mgrid[-1:1:z.shape[0] * 1j, -1:1:z.shape[1] * 1j]
+    z = z - z.mean()
+    return z - (z * x).sum() / (x * x).sum() * x - (z * y).sum() / (y * y).sum() * y
 
 
 def _prepare(f, b):
@@ -198,15 +222,35 @@ def score(forward, backward):
             "agreement": agree, "signal_rms": signal, "noise_rms": noise,
             "raw_rms": float(np.sqrt((vf + vb) / 2)), "resolution_px": res, "line_jitter": jitter,
             "scar_fraction": scars, "periodic_share": periodic, "continuity": cont,
-            "isotropy": iso, "lag_px": lag, "mirrored": mirrored, "missing": missing,
-            "frc": (freq, frc), "images": (f, b)}
+            "isotropy": iso, "corr_along_px": lx, "corr_across_px": ly, "lag_px": lag, "mirrored": mirrored, "missing": missing,
+            "frc": (freq, frc), "images": (f, b), "plane": plane_level(f0)}
 
 
 def row(name, r):
     """Flat record for a table."""
     keep = ("score", "agreement", "signal_rms", "noise_rms", "raw_rms", "resolution_px", "line_jitter",
-            "scar_fraction", "periodic_share", "continuity", "isotropy", "lag_px")
+            "scar_fraction", "periodic_share", "continuity", "isotropy",
+            "corr_along_px", "corr_across_px", "lag_px")
     return {"name": name, **{k: r[k] for k in keep}, "flags": "; ".join(r["flags"])}
+
+
+def tip_check(r, ref, limit=0.10):
+    """Compare a scan with a reference scan of the same sample, size and settings.
+
+    A blunt tip widens the repeatable grains in both directions. A slow feedback widens them mostly along
+    the scan line. Noise and line jumps change neither. The score itself cannot tell, because both passes
+    carry the same tip shape.
+    """
+    along = r["corr_along_px"] / ref["corr_along_px"] - 1
+    across = r["corr_across_px"] / ref["corr_across_px"] - 1
+    if max(along, across) < limit:
+        verdict = "no widening"
+    elif along > 1.6 * max(across, 0):
+        verdict = "feedback too slow"
+    else:
+        verdict = "tip may be blunter"
+    return {"verdict": verdict, "along": along, "across": across,
+            "repeatable_rms": r["signal_rms"] / ref["signal_rms"] - 1}
 
 
 def picture(r, title="", path=None):
@@ -228,4 +272,26 @@ def picture(r, title="", path=None):
         fig.suptitle(title)
     if path:
         fig.savefig(path)
+    return fig
+
+
+def picture_for_claude(r):
+    """Six panels without any number from the score: jumps stay visible in the first one, grain shape in the last two."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    f, b = r["images"]
+    h, w = f.shape[0] // 4, f.shape[1] // 4
+    v = np.percentile(abs(np.concatenate([f.ravel(), b.ravel()])), 99.5) + 1e-12
+    raw = r["plane"]
+    panels = [("A. Trace as acquired (one plane removed)", raw, np.percentile(abs(raw), 99.5) + 1e-12),
+              ("B. Trace, each line levelled", f, v), ("C. Retrace, each line levelled", b, v),
+              ("D. Trace - retrace (same scale as B, C)", f - b, v),
+              ("E. Zoom on B, central quarter", f[h:-h, w:-w][h // 2:-(h // 2), w // 2:-(w // 2)], v),
+              ("F. Zoom on C, same place", b[h:-h, w:-w][h // 2:-(h // 2), w // 2:-(w // 2)], v)]
+    fig = Figure(figsize=(14, 9.6), dpi=100, layout="constrained")
+    FigureCanvasAgg(fig)
+    for ax, (t, z, s) in zip(fig.subplots(2, 3).ravel(), panels):
+        ax.imshow(z, cmap="gray", vmin=-s, vmax=s, origin="lower", aspect="auto", interpolation="nearest")
+        ax.set_title(t, fontsize=13); ax.set_xticks([]); ax.set_yticks([])
     return fig

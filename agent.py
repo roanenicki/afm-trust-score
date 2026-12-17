@@ -2,6 +2,8 @@
 
 The instrument is a toy model (experiments.virtual_scan), not a real microscope. Claude, Bayesian
 optimisation and random search get the same surfaces, the same score and the same number of scans.
+The toy follows textbook rules (slower is quieter, too much gain rings) that Claude knows beforehand and the
+optimiser does not. Claude picks any value; the optimiser and the ceiling use a 14 x 14 grid.
 """
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +13,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from afm_trust import score
-from experiments import fidelity, tune, virtual_scan
+from experiments import fidelity, reward_ceiling, tune, virtual_scan
 from simulate import surface
 
 SPEED, GAIN = (0.3, 20.0), (0.3, 5.0)
@@ -47,8 +49,8 @@ class Bench:
     def true_fidelity(self, speed, gain):
         return fidelity(virtual_scan(self.z, speed, gain, rng=7)[0], self.z)
 
-    def start(self):
-        lo, hi = np.log([SPEED[0], GAIN[0]]), np.log([SPEED[1], GAIN[1]])
+    def start(self, speed=SPEED, gain=GAIN):
+        lo, hi = np.log([speed[0], gain[0]]), np.log([speed[1], gain[1]])
         return tuple(np.exp(self.rng.uniform(lo, hi)))
 
 
@@ -72,14 +74,14 @@ def run_claude(judge, seed, budget):
     return log
 
 
-def run_random(seed, budget):
+def run_random(seed, budget, **limits):
     bench = Bench(seed)
-    tried = [bench.start() for _ in range(budget)]
+    tried = [bench.start(**limits) for _ in range(budget)]
     best = max(tried, key=lambda p: bench.scan(*p)["score"])
     return bench.true_fidelity(*best)
 
 
-def compare(judge, seeds=range(10), budget=8, workers=4):
+def compare(judge, seeds=range(20), budget=8, workers=6):
     """Same budget for everyone. Returns a summary per sample and Claude's full logbook."""
     seeds, errors = list(seeds), []
 
@@ -95,8 +97,9 @@ def compare(judge, seeds=range(10), budget=8, workers=4):
     rows = []
     for log in logs:
         s, best = log[0]["seed"], max(log, key=lambda h: h["score"])
-        bo = tune(budget=budget, seed=s)
+        bo = tune(budget=budget, seed=s, start=2)
         rows.append({"seed": s, "start": log[0]["fidelity"], "Claude": best["fidelity"],
                      "Bayesian optimisation": bo["fidelity_chosen"], "random search": run_random(s, budget),
-                     "best possible": bo["fidelity_best_possible"]})
+                     "random in a sensible range": run_random(s, budget, speed=(0.5, 5.0), gain=(0.5, 2.5)),
+                     "ceiling of the score": reward_ceiling(s)["ceiling"], "best possible": bo["fidelity_best_possible"]})
     return pd.DataFrame(rows), pd.DataFrame([h for log in logs for h in log]), errors

@@ -2,8 +2,6 @@ __pycache__/
 .ipynb_checkpoints/
 .pytest_cache/
 data/
-results/
 *.nhf
 *.zip
 .env
-claude_cache.json

@@ -1,18 +1,29 @@
 # AFM Trust Score
 
-**Is it surface, or is it noise?** A 0-100 quality score for atomic force microscopy scans.
+**Is it surface, or is it noise?** A 0-100 quality score for atomic force microscopy (AFM) scans, with a separate tip-wear indicator.
 ML for Microscopy Hackathon 3, challenge 1.12 (Data quality, Nanosurf).
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/roanenicki/afm-trust-score/blob/main/AFM_Trust_Score.ipynb)
 
-Polished silicon is so flat that instrument noise can pass for roughness. An AFM crosses every line twice:
-real detail appears in both passes, random noise does not. The score is built on that fact, so it needs no
-training data and every point lost has a stated reason.
+The tip passes over every point twice, at different times. Relief repeats; noise that varies in time does not.
+The score is built on that fact, so it is not trained on real scans, and every point lost has a stated reason.
 
-## Run it
-**Colab:** open the badge above, store your Claude key as a secret named `ANTHROPIC_API_KEY` (key icon, notebook
-access on), then choose *Runtime > Run all*. The notebook downloads the 40 scans itself. The key is optional;
-with it, a full run makes a few hundred Claude calls.
+## Two answers for two questions
+| Question | Use | Why |
+|---|---|---|
+| Can I trust this image? Are these settings better? | **Trust score** (0-100) and the noise in nm | falls with noise, line jumps, ripple, scars and slow feedback |
+| Is my tip wearing out? | **Tip indicator** | a blunt tip changes both passes alike, so the score hardly sees it; the repeatable grains get wider in both directions |
+
+**How to use them:** compare scans of the same sample, at the same size and pixel size. A smoother sample gives a lower
+score on the same instrument, so scores of different samples are not comparable.
+
+## See the results
+They are in [`results`](results): figures, tables, Claude's answers and [`RESULTS.md`](results/RESULTS.md).
+You do not need to run anything.
+
+## Run it again
+**Colab:** open the badge, store your Claude key as a secret named `ANTHROPIC_API_KEY` (key icon, notebook access on), then
+*Runtime > Run all*. The notebook uses the fixed version `v1.1` of this code and downloads the 40 scans (720 MB). The key is optional.
 
 **On a computer:**
 ```
@@ -24,35 +35,31 @@ pytest                   # checks
 
 **In Python:**
 ```python
-from afm_trust import load_nhf, score
-s = load_nhf("Albert_A_1.nhf")
-r = score(s["forward"], s["backward"])
-r["score"], r["flags"], r["signal_rms"], r["noise_rms"]
+from afm_trust import load_nhf, score, tip_check
+a, b = (load_nhf(p) for p in ("Bob_A_1.nhf", "Bob_C_26.nhf"))
+first, last = (score(s["forward"], s["backward"]) for s in (a, b))
+last["score"], last["noise_rms"], last["flags"]
+tip_check(last, first)          # widening of the grains since the first scan
 ```
-
-## What was checked in simulation, where the true surface is known
-| Rank correlation with true fidelity, 300 new scans | As acquired | Line jumps removed first |
-|---|---|---|
-| **Trust score** | **0.78** | 0.85 |
-| Line-to-line correlation | 0.69 | **0.87** |
-
-Pure noise scores below 5. Running the notebook adds the results on the real scans.
 
 ## Files
 | File | Role |
 |---|---|
 | `AFM_Trust_Score.ipynb` | the whole study, start here |
-| `afm_trust.py` | reading, score, pictures |
-| `simulate.py`, `experiments.py` | scans with a known truth, and the checks |
+| `afm_trust.py` | reading, score, tip indicator, pictures |
+| `simulate.py`, `experiments.py` | scans with a known truth, controlled damage, ablation, intervals |
 | `claude_judge.py` | Claude names the defect; it never changes the score |
-| `agent.py` | Claude tunes a virtual microscope, against Bayesian optimisation and random search |
-| `report.py` | fills the two-page write-up with the numbers of the run |
+| `agent.py` | Claude tunes a virtual microscope, against classical methods and a random control |
+| `report.py` | writes the numbers of the run |
 | `app.py` | Streamlit app |
 
 ## Limits
-A blunt tip changes both passes alike, so it barely moves the score. Periodic samples are marked as ripple.
-Compare scans with similar pixel sizes. Weights were set by hand on simulated scans.
+- **Repeatable does not mean true.** Anything tied to position repeats in both passes: tip shape, double tip, scanner
+  non-linearity. Separating these from the surface needs repeated scans and another scan angle.
+- The weights were set by hand on simulated scans, and the simulated tests use the same simulator.
+- A truly periodic sample is marked as ripple. A single part can only lower the score so far (scars alone: 29% at most).
+- No expert labels were available for the real scans.
 
 ## Credits
 Data: Nanosurf (Héctor Corte-León, Hans Gunstheimer). File reading: [NSFopen](https://pypi.org/project/NSFopen/), MIT.
-Code written during the hackathon with the help of Claude (Anthropic). MIT licence.
+Code written during the hackathon, mostly by Claude (Anthropic) under the direction of Bleriot Hyonta Kengap. MIT licence.

@@ -58,6 +58,7 @@ def test_reads_nhf(tmp_path):
     write_nhf(tmp_path / "Bob_A_1.nhf", f, b)
     s = load_nhf(tmp_path / "Bob_A_1.nhf")
     assert (s["name"], s["unit"], s["channel"]) == ("Bob_A_1", "nm", "Z-Axis")
+    assert s["pixel_nm"] == pytest.approx(500 / 128)
     np.testing.assert_allclose(s["forward"], f, atol=1e-6)
     np.testing.assert_allclose(s["backward"], b, atol=1e-6)
 
@@ -83,7 +84,7 @@ def test_judge_caches_and_does_not_leak_the_score(tmp_path):
     Judge(client=c, cache=tmp_path / "c.json").look_many(rs)
     assert len(c.calls) == 2
     text = c.calls[0]["messages"][0]["content"][1]["text"]
-    assert "score" not in text.lower()
+    assert "score" not in text.lower() and not any(ch.isdigit() for ch in text)
 
 
 def test_agent_runs_within_limits():
@@ -99,3 +100,22 @@ def test_agent_runs_within_limits():
     duel, log, errors = compare(j, seeds=[0], budget=6)
     assert not errors and len(duel) == 1 and len(log) == 6
     assert log.speed.iloc[-1] == SPEED[1] and log.gain.iloc[-1] == GAIN[0]
+
+
+def test_tip_check_separates_blunt_tip_from_slow_feedback_and_noise():
+    from afm_trust import tip_check
+    from experiments import worn_tip
+    z = surface(384, rms=0.17, corr_px=8, rng=5)
+    ref = score(*scan(z, noise=0.05, rng=25))
+    assert tip_check(score(*worn_tip(ref, 1.0, 100)), ref)["verdict"] == "tip may be blunter"
+    assert tip_check(score(*scan(z, noise=0.05, slow_feedback=6, rng=26)), ref)["verdict"] == "feedback too slow"
+    assert tip_check(score(*scan(z, noise=0.15, line_jumps=0.1, rng=27)), ref)["verdict"] == "no widening"
+
+
+def test_blunt_matches_direct_dilation():
+    from scipy.ndimage import grey_dilation
+    from experiments import blunt
+    z = surface(64, rng=6)
+    h = int(np.ceil(np.sqrt(2 * 50 * np.ptp(z)) / 1.0))
+    y, x = np.mgrid[-h:h + 1, -h:h + 1]
+    np.testing.assert_allclose(blunt(z, 1.0, 50), grey_dilation(z, structure=-(x ** 2 + y ** 2) / 100))

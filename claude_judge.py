@@ -11,41 +11,67 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from afm_trust import picture, score
+from afm_trust import picture, picture_for_claude, score
 from simulate import scan, surface
 
 MODEL = "claude-opus-5-5"
 # US$ per million tokens (input, output), checked 16 Dec 2026
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0)}
-LABELS = ("clean", "noise", "line_jumps", "scars", "interference", "slow_feedback")
-PROMPT = """You are an expert in atomic force microscopy. The image shows one scan of a nominally flat,
-silicon-like surface: trace, retrace and their difference, on one colour scale. Every scan line had its mean and
-slope removed for display. Real surface detail appears in both passes.
-
-Line jumps were removed from the display, so judge them from this measurement only:
-height jump between neighbouring lines = {jump:.2f} times the roughness of the image.
+LABELS = ("clean", "noise", "line_jumps", "scars", "interference", "slow_feedback", "blunt_tip")
+PROMPT = """You are an expert in atomic force microscopy. The six panels show one scan of a nominally flat,
+silicon-like surface with fine rounded grains.
+A: trace as acquired, only one plane removed (jumps between lines are visible here).
+B and C: trace and retrace, with the mean and slope of every line removed. D: their difference, same scale.
+E and F: zooms on B and C at the same place.
 
 Name the single main problem:
-- clean: the passes agree and no defect dominates
+- clean: the passes agree and no defect stands out
 - noise: random grain that differs between the passes
-- line_jumps: neighbouring lines sit at different heights
+- line_jumps: neighbouring lines sit at different heights (panel A)
 - scars: isolated bright or dark streaks along single lines
 - interference: a regular ripple along the scan lines
 - slow_feedback: detail smeared along the scan direction, in opposite senses in the two passes
+- blunt_tip: both passes agree, but grains look wide and dome-like with narrow dark valleys between them, in all directions
 
-Say what you see, not what you expect. Use low confidence when two answers are plausible."""
+Defects can be mild. Say what you see, not what you expect. Use low confidence when two answers are plausible."""
 
 
 class Diagnosis(BaseModel):
-    main_problem: Literal["clean", "noise", "line_jumps", "scars", "interference", "slow_feedback"]
+    main_problem: Literal["clean", "noise", "line_jumps", "scars", "interference", "slow_feedback", "blunt_tip"]
     confidence: Literal["low", "medium", "high"]
     evidence: str = Field(description="One or two sentences on what is visible in the image")
     next_action: str = Field(description="One concrete change the operator should try on the next scan")
     usable_for_roughness: bool = Field(description="Could a roughness value from this scan be trusted?")
 
 
+def features(r):
+    """Scale-free measurements, the input of the decision tree."""
+    s = r["raw_rms"] + 1e-12
+    res = r["resolution_px"] if r["resolution_px"] < 64 else 64.0
+    z = r["images"][0] + r["images"][1]
+    skew = float((z ** 3).mean() / (z ** 2).mean() ** 1.5)
+    ratio = r["corr_along_px"] / r["corr_across_px"] if r["corr_across_px"] > 0 else 1.0
+    return [r["agreement"], r["continuity"], res, r["line_jitter"] / s, r["scar_fraction"], r["periodic_share"],
+            r["isotropy"], ratio if ratio == ratio else 1.0, skew]
+
+
+def train_tree(per_label=80, seed=900):
+    """A fair classical rival: a small decision tree trained on other simulated scans (different seed)."""
+    from sklearn.tree import DecisionTreeClassifier
+    data = blind_set(per_label, seed=seed)
+    return DecisionTreeClassifier(max_depth=7, min_samples_leaf=5, random_state=0).fit(
+        [features(r) for _, r in data], [l for l, _ in data])
+
+
+def wilson(k, n, z=1.96):
+    """95% interval of a success rate."""
+    p, d = k / n, 1 + z * z / n
+    m, h = (p + z * z / 2 / n) / d, z * ((p * (1 - p) + z * z / 4 / n) / n) ** 0.5 / d
+    return m - h, m + h
+
+
 def by_rules(r):
-    """The same question answered with fixed thresholds on the measurements, to see what Claude adds."""
+    """Fixed thresholds on the measurements. They have no rule for a blunt tip."""
     if r["line_jitter"] > 0.4 * r["raw_rms"]:
         return "line_jumps"
     if r["scar_fraction"] > 0.015:
@@ -76,14 +102,14 @@ class Judge:
             old = json.loads(self.path.read_text()) if self.path.exists() else {}
             self.path.write_text(json.dumps(old | self.cache, indent=1))
 
-    def ask(self, r, text, schema, read=0):
+    def ask(self, r, text, schema, read=0, draw=picture):
         """Show Claude one scan and get an answer in the given form. Answers are cached."""
         key = hashlib.sha256(f"{self.model}|{read}|{text}".encode() + r["images"][0].tobytes()
                              + r["images"][1].tobytes()).hexdigest()
         if key in self.cache:
             return self.cache[key]
         buf = io.BytesIO()
-        picture(r).savefig(buf, format="png")
+        draw(r).savefig(buf, format="png")
         msg = self.client.messages.parse(
             model=self.model, max_tokens=16000, output_format=schema,
             messages=[{"role": "user", "content": [
@@ -101,7 +127,7 @@ class Judge:
 
     def look(self, r, read=0):
         """Diagnose one result of afm_trust.score. Claude is not told the score or the flags."""
-        return self.ask(r, PROMPT.format(jump=r["line_jitter"] / (r["raw_rms"] + 1e-12)), Diagnosis, read)
+        return self.ask(r, PROMPT, Diagnosis, read, picture_for_claude)
 
     def look_many(self, results, read=0, workers=6):
         """Diagnose several scans. A failed call is reported in its own row and does not stop the others."""
@@ -118,7 +144,7 @@ class Judge:
 
 
 def blind_set(per_label=20, n=256, seed=500):
-    """Simulated scans with one known defect each, for an honest test of Claude."""
+    """Simulated scans with one known defect each, from mild to strong, for a blind test."""
     import numpy as np
     rng = np.random.default_rng(seed)
     out = []
@@ -126,11 +152,11 @@ def blind_set(per_label=20, n=256, seed=500):
         for _ in range(per_label):
             z = surface(n, corr_px=rng.uniform(8, 30), rng=rng)
             s = z.std()
+            u = lambda lo, hi: float(np.exp(rng.uniform(np.log(lo), np.log(hi))))
             kw = {"noise": 0.08 * s}
-            kw |= {"clean": {}, "noise": {"noise": s * rng.uniform(0.6, 2)},
-                   "line_jumps": {"line_jumps": s * rng.uniform(0.8, 3)}, "scars": {"scars": int(rng.integers(12, 50))},
-                   "interference": {"interference": s * rng.uniform(0.6, 2)},
-                   "slow_feedback": {"slow_feedback": rng.uniform(10, 30)}}[label]
+            kw |= {"clean": {}, "noise": {"noise": s * u(0.25, 2)}, "line_jumps": {"line_jumps": s * u(0.3, 3)},
+                   "scars": {"scars": int(u(4, 50))}, "interference": {"interference": s * u(0.15, 2)},
+                   "slow_feedback": {"slow_feedback": u(4, 30)}, "blunt_tip": {"blunt_tip": u(4, 14)}}[label]
             out.append((label, score(*scan(z, **kw, rng=rng))))
     order = rng.permutation(len(out))
     return [out[i] for i in order]
